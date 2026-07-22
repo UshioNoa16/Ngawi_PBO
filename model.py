@@ -8,7 +8,7 @@ class LibraryModel:
     def __get_connection(self):
         """Membuka koneksi ke database SQLite"""
         return sqlite3.connect(self.__db_name)
-
+#test
     def __init_db(self):
         """Inisialisasi tabel database"""
         with self.__get_connection() as conn:
