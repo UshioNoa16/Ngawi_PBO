@@ -1,287 +1,348 @@
 import tkinter as tk
-from tkinter import messagebox, simpledialog
+from tkinter import messagebox
 from model import LibraryModel
-from view import MainView, BookManagementView, MemberManagementView, LoanManagementView
+from view import MainView, BookManagementView, MemberManagementView, BorrowView, ReturnView
 
-class AppController:
-    def __init__(self):
-        self.root = tk.Tk()
-        self.root.title("E-Library Digital System - Kelompok PBO")
-
-        window_width = 850
-        window_height = 540
-
-        screen_width = self.root.winfo_screenwidth()
-        screen_height = self.root.winfo_screenheight()
-
-        center_x = int((screen_width / 2) - (window_width / 2))
-        center_y = int((screen_height / 2) - (window_height / 2))
-
-        self.root.geometry(f"{window_width}x{window_height}+{center_x}+{center_y}")
+class LibraryController:
+    def __init__(self, root):
+        self.root = root
+        self.root.title("Sistem Informasi Perpustakaan Digital")
+        self.root.geometry("1000x650")
+        self.root.minsize(900, 550)
 
         self.model = LibraryModel()
         self.view = MainView(self.root)
 
-        self.__bind_events()
+        # Mapping dictionary untuk konversi Nama/Judul ke ID/Kode
+        self.member_name_to_id = {}
+        self.book_title_to_code = {}
+        
+        # Mapping khusus pengembalian
+        self.active_borrower_name_to_id = {}
 
-        self.load_books()
-        self.load_members()
-        self.load_loans()
+        self.draft_books = [] # Simpan list (kode, judul)
 
-    def __bind_events(self):
-        # Handlers Buku
-        bv = self.view.frames[BookManagementView]
-        bv.btn_add.config(command=self.add_book_handler)
-        bv.btn_update.config(command=self.update_book_handler)
-        bv.btn_delete.config(command=self.delete_book_handler)
-        bv.tree.bind("<<TreeviewSelect>>", self.on_book_select)
+        self._bind_events()
+        self.refresh_all()
 
-        # Handlers Anggota
-        mv = self.view.frames[MemberManagementView]
-        mv.btn_add.config(command=self.add_member_handler)
-        mv.btn_update.config(command=self.update_member_handler)
-        mv.btn_delete.config(command=self.delete_member_handler)
-        mv.tree.bind("<<TreeviewSelect>>", self.on_member_select)
+    def _bind_events(self):
+        # 1. EVENT BUKU
+        book_v = self.view.frames[BookManagementView]
+        book_v.btn_add.config(command=self.add_book)
+        book_v.btn_update.config(command=self.update_book)
+        book_v.btn_delete.config(command=self.delete_book)
+        book_v.ent_search.bind("<KeyRelease>", self.search_books)
+        book_v.tree.bind("<<TreeviewSelect>>", self.on_book_select)
 
-        # Handlers Peminjaman
-        lv = self.view.frames[LoanManagementView]
-        lv.btn_save_loan.config(command=self.add_loan_handler)
-        lv.btn_return.config(command=self.return_book_handler)
-        lv.btn_delete_loan.config(command=self.delete_loan_handler)
+        # 2. EVENT ANGGOTA
+        member_v = self.view.frames[MemberManagementView]
+        member_v.btn_add.config(command=self.add_member)
+        member_v.btn_update.config(command=self.update_member)
+        member_v.btn_delete.config(command=self.delete_member)
+        member_v.ent_search.bind("<KeyRelease>", self.search_members)
+        member_v.tree.bind("<<TreeviewSelect>>", self.on_member_select)
 
-    # ==================== HANDLER BUKU ====================
-    def load_books(self):
-        bv = self.view.frames[BookManagementView]
-        bv.tree.delete(*bv.tree.get_children())
-        for row in self.model.get_all_books():
-            bv.tree.insert("", tk.END, values=row)
+        # 3. EVENT PEMINJAMAN & LIVE SEARCH
+        borrow_v = self.view.frames[BorrowView]
+        borrow_v.combo_member.bind("<KeyRelease>", self.on_typed_member_borrow)
+        borrow_v.combo_book.bind("<KeyRelease>", self.on_typed_book_borrow)
+        borrow_v.btn_add_draft.config(command=self.add_draft)
+        borrow_v.btn_remove_draft.config(command=self.remove_draft)
+        borrow_v.btn_save_loan.config(command=self.save_loan)
 
-    def add_book_handler(self):
-        bv = self.view.frames[BookManagementView]
+        # 4. EVENT PENGEMBALIAN
+        return_v = self.view.frames[ReturnView]
+        return_v.combo_member.bind("<KeyRelease>", self.on_typed_member_return)
+        return_v.combo_member.bind("<<ComboboxSelected>>", self.on_return_member_selected)
+        return_v.btn_return.config(command=self.process_return)
+
+    def refresh_all(self):
+        self.refresh_books()
+        self.refresh_members()
+        self.refresh_loans()
+        self.refresh_returns()
+
+    # ==================== CONTROLLER BUKU ====================
+    def refresh_books(self, query=""):
+        books = self.model.get_all_books(query)
+        
+        # Simpan mapping Judul -> Kode (Hanya yang stoknya ready)
+        self.book_title_to_code = {b[1]: b[0] for b in books if b[4] > 0}
+        book_titles = list(self.book_title_to_code.keys())
+
+        view = self.view.frames[BookManagementView]
+        for item in view.tree.get_children():
+            view.tree.delete(item)
+        for b in books:
+            view.tree.insert("", "end", values=b)
+
+        # Update combo buku di peminjaman
+        borrow_v = self.view.frames[BorrowView]
+        borrow_v.combo_book['values'] = book_titles
+
+    def search_books(self, event):
+        q = self.view.frames[BookManagementView].ent_search.get()
+        self.refresh_books(q)
+
+    def add_book(self):
+        v = self.view.frames[BookManagementView]
+        code, title, author, cat, stock = v.ent_code.get(), v.ent_title.get(), v.ent_author.get(), v.combo_category.get(), v.ent_stock.get()
+        if not (code and title and author and cat and stock):
+            messagebox.showwarning("Peringatan", "Semua kolom input buku harus diisi!")
+            return
         try:
-            title = bv.ent_title.get().strip()
-            author = bv.ent_author.get().strip()
-            category = bv.combo_category.get().strip()
-            stock = int(bv.ent_stock.get().strip())
-
-            if not title or not author or not category:
-                messagebox.showwarning("Peringatan", "Semua kolom form harus diisi!")
-                return
-
-            self.model.add_book(title, author, category, stock)
+            self.model.add_book(code, title, author, cat, int(stock))
             messagebox.showinfo("Sukses", "Buku berhasil ditambahkan!")
-            bv.clear_form()
-            self.load_books()
-        except ValueError:
-            messagebox.showerror("Error", "Stok harus berupa angka bulat!")
+            v.clear_form()
+            self.refresh_books()
+        except Exception as e:
+            messagebox.showerror("Error", f"Gagal menambah buku: {e}")
+
+    def update_book(self):
+        v = self.view.frames[BookManagementView]
+        code, title, author, cat, stock = v.ent_code.get(), v.ent_title.get(), v.ent_author.get(), v.combo_category.get(), v.ent_stock.get()
+        if not code:
+            messagebox.showwarning("Peringatan", "Pilih data buku dari tabel dulu!")
+            return
+        try:
+            self.model.update_book(code, title, author, cat, int(stock))
+            messagebox.showinfo("Sukses", "Data buku berhasil diperbarui!")
+            v.clear_form()
+            self.refresh_books()
+        except Exception as e:
+            messagebox.showerror("Error", f"Gagal memperbarui buku: {e}")
+
+    def delete_book(self):
+        v = self.view.frames[BookManagementView]
+        code = v.ent_code.get()
+        if not code:
+            messagebox.showwarning("Peringatan", "Pilih data buku dari tabel dulu!")
+            return
+        if messagebox.askyesno("Konfirmasi", "Yakin hapus buku ini?"):
+            self.model.delete_book(code)
+            v.clear_form()
+            self.refresh_books()
 
     def on_book_select(self, event):
-        bv = self.view.frames[BookManagementView]
-        selected = bv.tree.selection()
+        v = self.view.frames[BookManagementView]
+        selected = v.tree.selection()
         if selected:
-            data = bv.tree.item(selected[0])["values"]
-            bv.clear_form()
-            bv.ent_id.config(state="normal")
-            bv.ent_id.insert(0, data[0])
-            bv.ent_id.config(state="readonly")
-            bv.ent_title.insert(0, data[1])
-            bv.ent_author.insert(0, data[2])
-            bv.combo_category.set(data[3])
-            bv.ent_stock.insert(0, data[4])
+            data = v.tree.item(selected[0])['values']
+            v.clear_form()
+            v.ent_code.insert(0, data[0])
+            v.ent_code.config(state="disabled")
+            v.ent_title.insert(0, data[1])
+            v.ent_author.insert(0, data[2])
+            v.combo_category.set(data[3])
+            v.ent_stock.insert(0, data[4])
 
-            # Auto-fill judul ke sirkulasi
-            lv = self.view.frames[LoanManagementView]
-            lv.ent_book_title.delete(0, tk.END)
-            lv.ent_book_title.insert(0, data[1])
-
-    def update_book_handler(self):
-        bv = self.view.frames[BookManagementView]
-        try:
-            book_id = bv.ent_id.get()
-            if not book_id:
-                messagebox.showwarning("Peringatan", "Pilih data buku terlebih dahulu!")
-                return
-
-            title = bv.ent_title.get().strip()
-            author = bv.ent_author.get().strip()
-            category = bv.combo_category.get().strip()
-            stock = int(bv.ent_stock.get().strip())
-
-            self.model.update_book(book_id, title, author, category, stock)
-            messagebox.showinfo("Sukses", "Data buku diperbarui!")
-            bv.clear_form()
-            self.load_books()
-        except ValueError:
-            messagebox.showerror("Error", "Stok harus berupa angka!")
-
-    def delete_book_handler(self):
-        bv = self.view.frames[BookManagementView]
-        book_id = bv.ent_id.get()
-        if not book_id:
-            messagebox.showwarning("Peringatan", "Pilih data yang ingin dihapus!")
-            return
-
-        if messagebox.askyesno("Konfirmasi", "Yakin ingin menghapus buku ini?"):
-            self.model.delete_book(book_id)
-            messagebox.showinfo("Sukses", "Data buku berhasil dihapus!")
-            bv.clear_form()
-            self.load_books()
-
-    # ==================== HANDLER ANGGOTA (FITUR BARU) ====================
-    def load_members(self):
-        mv = self.view.frames[MemberManagementView]
-        mv.tree.delete(*mv.tree.get_children())
-        members = self.model.get_all_members()
+    # ==================== CONTROLLER ANGGOTA ====================
+    def refresh_members(self, query=""):
+        members = self.model.get_all_members(query)
         
-        member_names = []
-        for row in members:
-            mv.tree.insert("", tk.END, values=row)
-            member_names.append(row[1])
+        # Simpan mapping Nama -> ID Anggota
+        self.member_name_to_id = {m[1]: m[0] for m in members}
+        member_names = list(self.member_name_to_id.keys())
 
-        # Update Dropdown Anggota pada Sirkulasi Peminjaman
-        lv = self.view.frames[LoanManagementView]
-        lv.combo_member['values'] = member_names
+        view = self.view.frames[MemberManagementView]
+        for item in view.tree.get_children():
+            view.tree.delete(item)
+        for m in members:
+            view.tree.insert("", "end", values=m)
 
-    def add_member_handler(self):
-        mv = self.view.frames[MemberManagementView]
-        name = mv.ent_name.get().strip()
-        email = mv.ent_email.get().strip()
-        phone = mv.ent_phone.get().strip()
+        # Update combobox anggota di Peminjaman
+        self.view.frames[BorrowView].combo_member['values'] = member_names
 
-        if not name or not phone:
-            messagebox.showwarning("Peringatan", "Nama dan No. Telepon wajib diisi!")
+    def search_members(self, event):
+        q = self.view.frames[MemberManagementView].ent_search.get()
+        self.refresh_members(q)
+
+    def add_member(self):
+        v = self.view.frames[MemberManagementView]
+        m_id, name, email, phone = v.ent_id.get(), v.ent_name.get(), v.ent_email.get(), v.ent_phone.get()
+        if not (m_id and name and email and phone):
+            messagebox.showwarning("Peringatan", "Semua kolom input anggota harus diisi!")
             return
+        try:
+            self.model.add_member(m_id, name, email, phone)
+            messagebox.showinfo("Sukses", "Anggota berhasil ditambahkan!")
+            v.clear_form()
+            self.refresh_members()
+        except Exception as e:
+            messagebox.showerror("Error", f"Gagal menambah anggota: {e}")
 
-        self.model.add_member(name, email, phone)
-        messagebox.showinfo("Sukses", "Anggota baru berhasil ditambahkan!")
-        mv.clear_form()
-        self.load_members()
+    def update_member(self):
+        v = self.view.frames[MemberManagementView]
+        m_id, name, email, phone = v.ent_id.get(), v.ent_name.get(), v.ent_email.get(), v.ent_phone.get()
+        if not m_id:
+            messagebox.showwarning("Peringatan", "Pilih data anggota dari tabel dulu!")
+            return
+        try:
+            self.model.update_member(m_id, name, email, phone)
+            messagebox.showinfo("Sukses", "Data anggota berhasil diperbarui!")
+            v.clear_form()
+            self.refresh_members()
+        except Exception as e:
+            messagebox.showerror("Error", f"Gagal memperbarui anggota: {e}")
+
+    def delete_member(self):
+        v = self.view.frames[MemberManagementView]
+        m_id = v.ent_id.get()
+        if not m_id:
+            messagebox.showwarning("Peringatan", "Pilih data anggota dari tabel dulu!")
+            return
+        if messagebox.askyesno("Konfirmasi", "Yakin hapus anggota ini?"):
+            self.model.delete_member(m_id)
+            v.clear_form()
+            self.refresh_members()
 
     def on_member_select(self, event):
-        mv = self.view.frames[MemberManagementView]
-        selected = mv.tree.selection()
+        v = self.view.frames[MemberManagementView]
+        selected = v.tree.selection()
         if selected:
-            data = mv.tree.item(selected[0])["values"]
-            mv.clear_form()
-            mv.ent_id.config(state="normal")
-            mv.ent_id.insert(0, data[0])
-            mv.ent_id.config(state="readonly")
-            mv.ent_name.insert(0, data[1])
-            mv.ent_email.insert(0, data[2])
-            mv.ent_phone.insert(0, data[3])
+            data = v.tree.item(selected[0])['values']
+            v.clear_form()
+            v.ent_id.insert(0, data[0])
+            v.ent_id.config(state="disabled")
+            v.ent_name.insert(0, data[1])
+            v.ent_email.insert(0, data[2])
+            v.ent_phone.insert(0, data[3])
 
-    def update_member_handler(self):
-        mv = self.view.frames[MemberManagementView]
-        member_id = mv.ent_id.get()
-        if not member_id:
-            messagebox.showwarning("Peringatan", "Pilih anggota yang ingin diupdate!")
+    # ==================== LIVE SEARCH AUTO FILTER ====================
+    def _filter_combobox(self, event, combobox, master_list):
+        if event.keysym in ("Up", "Down", "Return", "Escape", "Tab"):
+            return
+        typed = combobox.get().lower()
+        if not typed:
+            combobox['values'] = master_list
+        else:
+            filtered = [item for item in master_list if typed in item.lower()]
+            combobox['values'] = filtered
+
+    def on_typed_member_borrow(self, event):
+        self._filter_combobox(event, self.view.frames[BorrowView].combo_member, list(self.member_name_to_id.keys()))
+
+    def on_typed_book_borrow(self, event):
+        self._filter_combobox(event, self.view.frames[BorrowView].combo_book, list(self.book_title_to_code.keys()))
+
+    def on_typed_member_return(self, event):
+        self._filter_combobox(event, self.view.frames[ReturnView].combo_member, list(self.active_borrower_name_to_id.keys()))
+
+    # ==================== CONTROLLER PEMINJAMAN ====================
+    def add_draft(self):
+        v = self.view.frames[BorrowView]
+        selected_title = v.combo_book.get()
+
+        if selected_title not in self.book_title_to_code:
+            messagebox.showwarning("Peringatan", "Pilih judul buku yang valid dari pilihan!")
             return
 
-        name = mv.ent_name.get().strip()
-        email = mv.ent_email.get().strip()
-        phone = mv.ent_phone.get().strip()
-
-        self.model.update_member(member_id, name, email, phone)
-        messagebox.showinfo("Sukses", "Data anggota diperbarui!")
-        mv.clear_form()
-        self.load_members()
-
-    def delete_member_handler(self):
-        mv = self.view.frames[MemberManagementView]
-        member_id = mv.ent_id.get()
-        if not member_id:
-            messagebox.showwarning("Peringatan", "Pilih anggota yang ingin dihapus!")
+        if len(self.draft_books) >= 4:
+            messagebox.showwarning("Batas Maksimal", "Maksimal 4 buku per transaksi!")
             return
 
-        if messagebox.askyesno("Konfirmasi", "Hapus data anggota ini?"):
-            self.model.delete_member(member_id)
-            messagebox.showinfo("Sukses", "Anggota berhasil dihapus!")
-            mv.clear_form()
-            self.load_members()
+        code = self.book_title_to_code[selected_title]
+        if any(code == b[0] for b in self.draft_books):
+            messagebox.showwarning("Peringatan", "Buku tersebut sudah ada di draf!")
+            return
 
-    # ==================== HANDLER PEMINJAMAN ====================
-    def load_loans(self):
-        lv = self.view.frames[LoanManagementView]
-        lv.tree.delete(*lv.tree.get_children())
-        for row in self.model.get_all_loans():
-            lv.tree.insert("", tk.END, values=row)
+        self.draft_books.append((code, selected_title))
+        v.list_draft.insert("end", f"📖 {selected_title}")
+        v.combo_book.set("")
 
-    def add_loan_handler(self):
-        lv = self.view.frames[LoanManagementView]
+    def remove_draft(self):
+        v = self.view.frames[BorrowView]
+        sel = v.list_draft.curselection()
+        if sel:
+            idx = sel[0]
+            v.list_draft.delete(idx)
+            self.draft_books.pop(idx)
+
+    def save_loan(self):
+        v = self.view.frames[BorrowView]
+        selected_member_name = v.combo_member.get()
+
+        if selected_member_name not in self.member_name_to_id:
+            messagebox.showwarning("Peringatan", "Pilih nama anggota yang terdaftar!")
+            return
+
+        if not self.draft_books:
+            messagebox.showwarning("Peringatan", "Tambahkan minimal 1 buku ke draf!")
+            return
+
+        member_id = self.member_name_to_id[selected_member_name]
         try:
-            member = lv.combo_member.get().strip()
-            book_title = lv.ent_book_title.get().strip()
-            days = int(lv.ent_borrow_days.get().strip())
-
-            if not member or not book_title:
-                messagebox.showwarning("Peringatan", "Pilih Anggota dan Judul Buku terlebih dahulu!")
-                return
-
-            books = self.model.get_all_books()
-            selected_book = next((b for b in books if b[1].lower() == book_title.lower()), None)
-            
-            if not selected_book:
-                messagebox.showerror("Error", f"Buku '{book_title}' tidak ada di katalog!")
-                return
-            if selected_book[4] <= 0:
-                messagebox.showwarning("Stok Habis", "Stok buku ini sedang habis!")
-                return
-
-            self.model.add_loan(member, selected_book[1], days)
-            messagebox.showinfo("Sukses", "Peminjaman dicatat! Stok buku otomatis berkurang.")
-            self.load_loans()
-            self.load_books()
+            duration = int(v.ent_borrow_days.get())
         except ValueError:
-            messagebox.showerror("Error", "Durasi pinjam harus berupa angka!")
+            duration = 7
 
-    def return_book_handler(self):
-        lv = self.view.frames[LoanManagementView]
-        selected = lv.tree.selection()
-        if not selected:
-            messagebox.showwarning("Peringatan", "Pilih transaksi yang akan dikembalikan!")
-            return
+        book_codes = [b[0] for b in self.draft_books]
+        self.model.create_loan(member_id, book_codes, duration)
+        messagebox.showinfo("Sukses", "Transaksi peminjaman berhasil disimpan!")
 
-        row_data = lv.tree.item(selected[0])["values"]
-        loan_id = row_data[0]
-        book_title = row_data[2]
-        status = row_data[6]
+        # Reset form & refresh
+        v.combo_member.set("")
+        v.combo_book.set("")
+        v.list_draft.delete(0, "end")
+        self.draft_books.clear()
 
-        if status == 'Dikembalikan':
-            messagebox.showinfo("Info", "Buku ini sudah dikembalikan!")
-            return
+        self.refresh_all()
 
-        late_input = simpledialog.askinteger("Pengembalian Buku", "Jumlah hari keterlambatan (Isi 0 jika tepat waktu):", minvalue=0)
-        
-        if late_input is not None:
-            fine_amount = late_input * 2000
-            self.model.return_book(loan_id, book_title, late_input)
+    def refresh_loans(self):
+        v = self.view.frames[BorrowView]
+        for item in v.tree.get_children():
+            v.tree.delete(item)
+        for loan in self.model.get_active_loans():
+            v.tree.insert("", "end", values=loan)
+
+    # ==================== CONTROLLER PENGEMBALIAN ====================
+    def refresh_returns(self):
+        # 1. Update tabel riwayat pengembalian
+        v = self.view.frames[ReturnView]
+        for item in v.tree_history.get_children():
+            v.tree_history.delete(item)
+        for ret in self.model.get_return_history():
+            ret_display = list(ret)
+            ret_display[7] = f"Rp {ret[7]:,}"
+            v.tree_history.insert("", "end", values=ret_display)
+
+        # 2. HANYA TAMPILKAN ANGGOTA YANG MEMILIKI PINJAMAN AKTIF
+        active_borrowers = self.model.get_active_borrowers()
+        self.active_borrower_name_to_id = {b[1]: b[0] for b in active_borrowers}
+        v.combo_member['values'] = list(self.active_borrower_name_to_id.keys())
+
+    def on_return_member_selected(self, event):
+        v = self.view.frames[ReturnView]
+        sel_name = v.combo_member.get()
+        if sel_name in self.active_borrower_name_to_id:
+            m_id = self.active_borrower_name_to_id[sel_name]
+            loans = self.model.get_active_loans_by_member(m_id)
             
-            msg = f"Buku '{book_title}' berhasil dikembalikan!"
-            if fine_amount > 0:
-                msg += f"\n\n⚠️ Terlambat: {late_input} Hari\n💵 Denda: Rp {fine_amount:,}"
-            else:
-                msg += "\n\n✅ Tepat waktu (Tanpa denda)."
-                
-            messagebox.showinfo("Pengembalian Sukses", msg)
-            self.load_loans()
-            self.load_books()
+            list_loans = []
+            for l in loans:
+                codes = l[1].split(",")
+                list_loans.append(f"Transaksi ID #{l[0]} ({len(codes)} Buku) - Tenggat: {l[3]}")
+            v.combo_book['values'] = list_loans
 
-    def delete_loan_handler(self):
-        lv = self.view.frames[LoanManagementView]
-        selected = lv.tree.selection()
-        if not selected:
-            messagebox.showwarning("Peringatan", "Pilih riwayat transaksi yang ingin dihapus!")
+    def process_return(self):
+        v = self.view.frames[ReturnView]
+        selected_loan = v.combo_book.get()
+        if not selected_loan or "ID #" not in selected_loan:
+            messagebox.showwarning("Peringatan", "Pilih transaksi peminjaman yang mau dikembalikan!")
             return
 
-        loan_id = lv.tree.item(selected[0])["values"][0]
-        if messagebox.askyesno("Konfirmasi", "Hapus riwayat transaksi ini?"):
-            self.model.delete_loan(loan_id)
-            messagebox.showinfo("Sukses", "Riwayat dihapus!")
-            self.load_loans()
+        loan_id = int(selected_loan.split("ID #")[1].split(" ")[0])
+        if self.model.process_return(loan_id):
+            messagebox.showinfo("Sukses", "Pengembalian buku berhasil diproses!")
+            v.combo_member.set("")
+            v.combo_book.set("")
+            v.combo_book['values'] = []
+            self.refresh_all()
+        else:
+            messagebox.showerror("Error", "Gagal memproses pengembalian.")
 
-    def run(self):
-        self.root.mainloop()
 
 if __name__ == "__main__":
-    app = AppController()
-    app.run()
+    root = tk.Tk()
+    app = LibraryController(root)
+    root.mainloop()
